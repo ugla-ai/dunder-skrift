@@ -990,6 +990,29 @@ pub fn tbl_hvar_sample() -> []u8 {
     b.data
 }
 
+// One glyph's variation data: one tuple, its peak at 1.0, that moves `points` (each under 128,
+// rising) by `dxs`, `dys` and says nothing of the others.
+fn gvar_glyph(points: &[]i32, dxs: &[]i32, dys: &[]i32) -> []u8 {
+    mut ser := Buf::new()
+    ser.push_u8(points.len)
+    ser.push_u8(points.len - 1)
+    mut before := 0
+    for p in points { ser.push_u8(p - before); before = p }
+    ser.push_u8(dxs.len - 1)
+    for d in dxs { ser.push_i8(d) }
+    ser.push_u8(dys.len - 1)
+    for d in dys { ser.push_i8(d) }
+    mut g := Buf::new()
+    g.push_u16(1)
+    g.push_u16(10)
+    g.push_u16(ser.data.len)
+    g.push_u16(0xA000) // EMBEDDED_PEAK_TUPLE | PRIVATE_POINT_NUMBERS
+    g.push_f2dot14(1.0)
+    g.push_bytes(&ser.data)
+    while g.data.len % 2 != 0 { g.push_u8(0) }
+    g.data
+}
+
 pub fn tbl_gvar_sample(num_glyphs: i32) -> []u8 {
     // gvar applying (+80, +100) to gid 1 point 2 (top-right corner) and (+120, 0) to phantom point 5 (advance)
     // at axis peak = 1.0
@@ -1016,6 +1039,11 @@ pub fn tbl_gvar_sample(num_glyphs: i32) -> []u8 {
     g1.push_bytes(&ser.data)
     while g1.data.len % 2 != 0 { g1.push_u8(0) }
 
+    // gid 2: opposite corners of the outer contour alone, (100,0) by (0,0) and (600,600) by (100,50)
+    g2 := gvar_glyph(&[0, 2], &[0, 100], &[0, 50])
+    // gid 4: its second component by (40, 20)
+    g4 := gvar_glyph(&[1], &[40], &[20])
+
     hdr_sz := 20 + (num_glyphs + 1) * 4
     mut b := Buf::new()
     b.push_u16(1); b.push_u16(0)
@@ -1025,11 +1053,17 @@ pub fn tbl_gvar_sample(num_glyphs: i32) -> []u8 {
     b.push_u16(num_glyphs)
     b.push_u16(1)           // flags=1 -> 32-bit offsets
     b.push_u32(u32(hdr_sz)) // glyphVariationDataArrayOffset
-    // Offsets: gid 0 empty (0..0), gid 1 (0..g1.len), gid 2.. empty
-    b.push_u32(0)
-    b.push_u32(0)
-    for _ in 1..num_glyphs { b.push_u32(u32(g1.data.len)) }
+    // Offsets: where each glyph's data begins, and the end; only gid 1, 2 and 4 have any
+    mut at := 0
+    for gid in 0..(num_glyphs + 1) {
+        b.push_u32(u32(at))
+        if gid == 1 { at += g1.data.len }
+        if gid == 2 { at += g2.len }
+        if gid == 4 { at += g4.len }
+    }
     b.push_bytes(&g1.data)
+    b.push_bytes(&g2)
+    b.push_bytes(&g4)
     b.data
 }
 

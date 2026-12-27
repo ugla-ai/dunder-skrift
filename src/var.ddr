@@ -490,7 +490,12 @@ impl GvarTable {
         }
     }
 
+    // How far each point of a glyph, and its four phantom points after them, moves at
+    // `norm_coords`. `xs`, `ys` and `contour_ends` are a simple glyph's points as `glyf` says
+    // them: a point a tuple says nothing of moves with those beside it in its contour. With no
+    // `contour_ends` (a composite, whose points are its components) such a point stays.
     pub fn glyph_deltas(&self, data: &[]u8, gid: i32, num_points: i32, norm_coords: &[]f64,
+        xs: &[]f64, ys: &[]f64, contour_ends: &[]i32,
         dx_out: &mut []f64, dy_out: &mut []f64) {
         dx_out.clear()
         dy_out.clear()
@@ -562,16 +567,75 @@ impl GvarTable {
             count := if pts.len == 0 { total_pts } else { pts.len }
             dxs := read_packed_deltas(&mut serial_r, &data, count)
             dys := read_packed_deltas(&mut serial_r, &data, count)
-            for k in 0..count {
-                p := if pts.len == 0 { k } else { pts[k] }
-                if p >= 0 && p < total_pts && k < dxs.len && k < dys.len {
-                    dx_out[p] = dx_out[p] + dxs[k] * scalar
-                    dy_out[p] = dy_out[p] + dys[k] * scalar
+            if pts.len == 0 {
+                for p in 0..total_pts {
+                    if p < dxs.len && p < dys.len {
+                        dx_out[p] = dx_out[p] + dxs[p] * scalar
+                        dy_out[p] = dy_out[p] + dys[p] * scalar
+                    }
+                }
+            } else {
+                mut tx: []f64 = []
+                mut ty: []f64 = []
+                mut said: []bool = []
+                for _ in 0..total_pts { tx.push(0.0); ty.push(0.0); said.push(false) }
+                for k in 0..count {
+                    p := pts[k]
+                    if p >= 0 && p < total_pts && k < dxs.len && k < dys.len {
+                        // A point said twice moves by both.
+                        tx[p] = tx[p] + dxs[k]
+                        ty[p] = ty[p] + dys[k]
+                        said[p] = true
+                    }
+                }
+                mut first := 0
+                for end_pt in contour_ends {
+                    if end_pt >= num_points || end_pt >= xs.len || end_pt >= ys.len { break }
+                    infer_contour(&said, first, end_pt, &xs, &mut tx)
+                    infer_contour(&said, first, end_pt, &ys, &mut ty)
+                    first = end_pt + 1
+                }
+                for p in 0..total_pts {
+                    dx_out[p] = dx_out[p] + tx[p] * scalar
+                    dy_out[p] = dy_out[p] + ty[p] * scalar
                 }
             }
             serial_r.seek(tuple_start + var_data_size)
         }
     }
+}
+
+// One axis of one contour (`first` to `last`): each point not `said` gets its delta from the
+// nearest said points before and after it around the contour.
+fn infer_contour(said: &[]bool, first: i32, last: i32, coords: &[]f64, deltas: &mut []f64) {
+    n := last - first + 1
+    mut start := -1
+    for i in 0..n {
+        if said[first + i] { start = i; break }
+    }
+    if start < 0 { return }
+    mut before := first + start
+    mut run := 0
+    // Around once from the first said point back to it.
+    for step in 1..(n + 1) {
+        p := first + (start + step) % n
+        if !said[p] { run += 1; continue }
+        for back in 1..(run + 1) {
+            q := first + (start + step - back) % n
+            deltas[q] = infer_delta(coords[q], coords[before], coords[p], deltas[before], deltas[p])
+        }
+        before = p
+        run = 0
+    }
+}
+
+// Between two said points a point moves in proportion; outside them, as the nearer one.
+fn infer_delta(at: f64, a: f64, b: f64, delta_a: f64, delta_b: f64) -> f64 {
+    if a == b { return if delta_a == delta_b { delta_a } else { 0.0 } }
+    (lo, hi, delta_lo, delta_hi) := if a < b { (a, b, delta_a, delta_b) } else { (b, a, delta_b, delta_a) }
+    if at <= lo { return delta_lo }
+    if at >= hi { return delta_hi }
+    delta_lo + (delta_hi - delta_lo) * (at - lo) / (hi - lo)
 }
 
 fn tuple_scalar(axis_count: i32, peak: &[]f64, has_inter: bool,

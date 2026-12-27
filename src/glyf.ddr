@@ -1,10 +1,11 @@
 // TrueType `loca` and `glyf` parser:
 // supports short (16-bit * 2) and long (32-bit) loca tables, simple contours
 // with implicit on-curve midpoint reconstruction, composite glyphs, and
-// optional variable-font point deltas (gvar).
+// variable-font deltas (gvar) of points and of where components stand.
 import binary as bin
 import outline
 import sfnt
+import var as variation
 
 pub struct LocaTable {
     ok: bool,
@@ -47,12 +48,14 @@ impl LocaTable {
 }
 
 pub fn decode_glyph(dir: &sfnt.TableDirectory, loca: &LocaTable, gid: i32) -> outline.Outline {
-    empty_deltas: []f64 = []
-    decode_glyph_with_deltas(&dir, &loca, gid, &empty_deltas, &empty_deltas, 0)
+    no_gvar := variation.GvarTable::empty()
+    no_coords: []f64 = []
+    decode_glyph_varied(&dir, &loca, gid, &no_gvar, &no_coords, 0)
 }
 
-pub fn decode_glyph_with_deltas(dir: &sfnt.TableDirectory, loca: &LocaTable, gid: i32,
-    delta_x: &[]f64, delta_y: &[]f64, depth: i32) -> outline.Outline {
+// The glyph at `norm_coords`: each simple glyph, a component of another too, by its own deltas.
+pub fn decode_glyph_varied(dir: &sfnt.TableDirectory, loca: &LocaTable, gid: i32,
+    gvar: &variation.GvarTable, norm_coords: &[]f64, depth: i32) -> outline.Outline {
     if depth > 16 {
         return outline.Outline::fail("composite glyph recursion limit exceeded")
     }
@@ -83,12 +86,13 @@ pub fn decode_glyph_with_deltas(dir: &sfnt.TableDirectory, loca: &LocaTable, gid
     if !r.ok { return outline.Outline::fail("truncated glyf header") }
 
     if num_contours >= 0 {
-        return decode_simple(&mut r, &dir.data, num_contours, &delta_x, &delta_y)
+        return decode_simple(&mut r, &dir.data, num_contours, gid, &gvar, &norm_coords)
     }
-    decode_composite(&mut r, &dir, &loca, depth)
+    decode_composite(&mut r, &dir, &loca, gid, &gvar, &norm_coords, depth)
 }
 
-fn decode_simple(r: &mut bin.Reader, data: &[]u8, num_contours: i32, delta_x: &[]f64, delta_y: &[]f64) -> outline.Outline {
+fn decode_simple(r: &mut bin.Reader, data: &[]u8, num_contours: i32, gid: i32,
+    gvar: &variation.GvarTable, norm_coords: &[]f64) -> outline.Outline {
     if num_contours == 0 {
         return outline.Outline::new()
     }
@@ -139,9 +143,7 @@ fn decode_simple(r: &mut bin.Reader, data: &[]u8, num_contours: i32, delta_x: &[
         }
         if !r.ok { return outline.Outline::fail("truncated glyf x-coordinates") }
         cur_x += dx
-        mut fx := f64(cur_x)
-        if i < delta_x.len { fx += delta_x[i] }
-        xs.push(fx)
+        xs.push(f64(cur_x))
     }
 
     mut cur_y := 0
@@ -156,9 +158,17 @@ fn decode_simple(r: &mut bin.Reader, data: &[]u8, num_contours: i32, delta_x: &[
         }
         if !r.ok { return outline.Outline::fail("truncated glyf y-coordinates") }
         cur_y += dy
-        mut fy := f64(cur_y)
-        if i < delta_y.len { fy += delta_y[i] }
-        ys.push(fy)
+        ys.push(f64(cur_y))
+    }
+
+    if gvar.present && norm_coords.len > 0 {
+        mut dx: []f64 = []
+        mut dy: []f64 = []
+        gvar.glyph_deltas(&data, gid, num_points, &norm_coords, &xs, &ys, &end_pts, &mut dx, &mut dy)
+        for i in 0..num_points {
+            xs[i] = xs[i] + dx[i]
+            ys[i] = ys[i] + dy[i]
+        }
     }
 
     mut out := outline.Outline::new()
@@ -233,9 +243,18 @@ fn emit_truetype_contour(out: &mut outline.Outline, xs: &[]f64, ys: &[]f64, flag
     }
 }
 
-fn decode_composite(r: &mut bin.Reader, dir: &sfnt.TableDirectory, loca: &LocaTable, depth: i32) -> outline.Outline {
+fn decode_composite(r: &mut bin.Reader, dir: &sfnt.TableDirectory, loca: &LocaTable, gid: i32,
+    gvar: &variation.GvarTable, norm_coords: &[]f64, depth: i32) -> outline.Outline {
     mut out := outline.Outline::new()
-    empty_deltas: []f64 = []
+    // A composite's gvar points are its components, in order: how far each one is moved.
+    mut dx: []f64 = []
+    mut dy: []f64 = []
+    if gvar.present && norm_coords.len > 0 {
+        no_points: []f64 = []
+        no_ends: []i32 = []
+        gvar.glyph_deltas(&dir.data, gid, glyph_point_count(&dir, &loca, gid), &norm_coords, &no_points, &no_points, &no_ends, &mut dx, &mut dy)
+    }
+    mut index := 0
     mut more := true
     while more {
         comp_flags := r.read_u16(&dir.data)
@@ -286,9 +305,14 @@ fn decode_composite(r: &mut bin.Reader, dir: &sfnt.TableDirectory, loca: &LocaTa
         if comp_flags.bit_and(2) != 0 {
             tx = f64(arg1)
             ty = f64(arg2)
+            if index < dx.len {
+                tx += dx[index]
+                ty += dy[index]
+            }
         }
+        index += 1
 
-        sub := decode_glyph_with_deltas(&dir, &loca, comp_gid, &empty_deltas, &empty_deltas, depth + 1)
+        sub := decode_glyph_varied(&dir, &loca, comp_gid, &gvar, &norm_coords, depth + 1)
         if !sub.ok { return sub }
         out.append_transformed(&sub, m00, m01, m10, m11, tx, ty)
         more = comp_flags.bit_and(32) != 0
@@ -296,8 +320,9 @@ fn decode_composite(r: &mut bin.Reader, dir: &sfnt.TableDirectory, loca: &LocaTa
     out
 }
 
-// Helper used by gvar to read point count (and raw coordinates) of a simple glyph.
-pub fn simple_glyph_point_count(dir: &sfnt.TableDirectory, loca: &LocaTable, gid: i32) -> i32 {
+// How many points gvar counts in a glyph before its four phantom ones: the points of a simple
+// glyph, the components of a composite.
+pub fn glyph_point_count(dir: &sfnt.TableDirectory, loca: &LocaTable, gid: i32) -> i32 {
     if gid < 0 || gid + 1 >= loca.offsets.len { return 0 }
     glyf_off := dir.table_offset("glyf")
     if glyf_off < 0 { return 0 }
@@ -305,7 +330,23 @@ pub fn simple_glyph_point_count(dir: &sfnt.TableDirectory, loca: &LocaTable, gid
     end := loca.offsets[gid + 1]
     if end - start < 10 { return 0 }
     nc := bin.peek_i16(&dir.data, glyf_off + start)
-    if nc <= 0 { return 0 }
-    if end - start < 10 + nc * 2 { return 0 }
-    bin.peek_u16(&dir.data, glyf_off + start + 10 + (nc - 1) * 2) + 1
+    if nc == 0 { return 0 }
+    if nc > 0 {
+        if end - start < 10 + nc * 2 { return 0 }
+        return bin.peek_u16(&dir.data, glyf_off + start + 10 + (nc - 1) * 2) + 1
+    }
+    mut r := bin.Reader::slice(&dir.data, glyf_off + start + 10, end - start - 10)
+    mut count := 0
+    while true {
+        flags := r.read_u16(&dir.data)
+        r.skip(2) // component glyph ID
+        r.skip(if flags.bit_and(1) != 0 { 4 } else { 2 })
+        if flags.bit_and(8) != 0 { r.skip(2) }
+        else if flags.bit_and(64) != 0 { r.skip(4) }
+        else if flags.bit_and(128) != 0 { r.skip(8) }
+        if !r.ok { return count }
+        count += 1
+        if flags.bit_and(32) == 0 { break }
+    }
+    count
 }

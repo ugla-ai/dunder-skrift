@@ -382,6 +382,37 @@ fn approx(a: f64, b: f64, eps: f64) -> bool {
     assert(approx(f.glyph_advance_units(1), 600.0, 0.01))
 }
 
+@test fn gvar_moves_points_it_says_nothing_of_with_their_neighbours() {
+    ttf := fb.build_synthetic_ttf(true, false)
+    mut f := font.Face::from_bytes(&ttf, 0)
+    assert(f.set_axis("wght", 900.0))
+    // One point said in the contour: all of it moves alike.
+    one := f.glyph_outline_units(1).bounds()
+    assert(approx(one.min_x, 180.0, 0.1) && approx(one.min_y, 100.0, 0.1))
+    // Two corners said: the corners between them follow the one they share each coordinate with,
+    // so the outer rectangle stays one; the inner contour, of which nothing is said, stays.
+    o := f.glyph_outline_units(2)
+    xs: []f64 = [100.0, 100.0, 700.0, 700.0]
+    ys: []f64 = [0.0, 650.0, 650.0, 0.0]
+    for i in 0..4 { assert(approx(o.xs[i], xs[i], 0.1) && approx(o.ys[i], ys[i], 0.1)) }
+    inner := o.point_starts[5]
+    assert(approx(o.xs[inner], 220.0, 0.1) && approx(o.ys[inner], 140.0, 0.1))
+}
+
+@test fn gvar_varies_the_components_of_a_composite() {
+    ttf := fb.build_synthetic_ttf(true, false)
+    mut f := font.Face::from_bytes(&ttf, 0)
+    assert(f.set_axis("wght", 900.0))
+    o := f.glyph_outline_units(4)
+    assert(o.ok && o.contour_count() == 2)
+    // Each component is gid 1 at this weight: (180,100)-(580,800); the second is half as large
+    // and stands at (150,300) moved by (40,20).
+    assert(approx(o.bounds().max_y, 800.0, 0.1) && approx(o.bounds().max_x, 580.0, 0.1))
+    second := o.point_starts[5]
+    assert(o.verbs[5] == .MoveTo)
+    assert(approx(o.xs[second], 280.0, 0.1) && approx(o.ys[second], 370.0, 0.1))
+}
+
 @test fn cpal_palettes_and_colr_v0_layers() {
     ttf := fb.build_synthetic_ttf(false, true)
     f := font.Face::from_bytes(&ttf, 0)

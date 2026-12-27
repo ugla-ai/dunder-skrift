@@ -255,10 +255,12 @@ impl Face {
         if self.hvar_table.present && self.norm_coords.len > 0 {
             adv += self.hvar_table.advance_delta(&self.dir.data, gid, &self.norm_coords)
         } else if self.gvar_table.present && self.norm_coords.len > 0 && self.loca.ok {
-            npts := glyf.simple_glyph_point_count(&self.dir, &self.loca, gid)
+            npts := glyf.glyph_point_count(&self.dir, &self.loca, gid)
+            no_points: []f64 = []
+            no_ends: []i32 = []
             mut dx: []f64 = []
             mut dy: []f64 = []
-            self.gvar_table.glyph_deltas(&self.dir.data, gid, npts, &self.norm_coords, &mut dx, &mut dy)
+            self.gvar_table.glyph_deltas(&self.dir.data, gid, npts, &self.norm_coords, &no_points, &no_points, &no_ends, &mut dx, &mut dy)
             // Phantom point npts + 1 is right-side bearing advance point
             if npts + 1 < dx.len { adv += dx[npts + 1] }
         }
@@ -277,16 +279,7 @@ impl Face {
         if !self.loca.ok {
             return outline.Outline::fail("font contains neither glyf nor CFF outlines")
         }
-        if self.gvar_table.present && self.norm_coords.len > 0 {
-            npts := glyf.simple_glyph_point_count(&self.dir, &self.loca, gid)
-            if npts > 0 {
-                mut dx: []f64 = []
-                mut dy: []f64 = []
-                self.gvar_table.glyph_deltas(&self.dir.data, gid, npts, &self.norm_coords, &mut dx, &mut dy)
-                return glyf.decode_glyph_with_deltas(&self.dir, &self.loca, gid, &dx, &dy, 0)
-            }
-        }
-        glyf.decode_glyph(&self.dir, &self.loca, gid)
+        glyf.decode_glyph_varied(&self.dir, &self.loca, gid, &self.gvar_table, &self.norm_coords, 0)
     }
 
     pub fn glyph_metrics(&self, gid: i32) -> GlyphMetrics {
