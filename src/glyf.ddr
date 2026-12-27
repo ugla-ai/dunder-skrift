@@ -101,6 +101,10 @@ fn decode_simple(r: &mut bin.Reader, data: &[]u8, num_contours: i32, gid: i32,
     for _ in 0..num_contours {
         ep := r.read_u16(&data)
         if !r.ok { return outline.Outline::fail("truncated glyf endPtsOfContours") }
+        // Each contour ends after the one before, so no point is ever walked twice.
+        if end_pts.len > 0 && ep <= end_pts[end_pts.len - 1] {
+            return outline.Outline::fail("invalid contour endpoint in glyf")
+        }
         end_pts.push(ep)
     }
     num_points := end_pts[num_contours - 1] + 1
