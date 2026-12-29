@@ -1,7 +1,7 @@
 // SFNT table directory, TrueType Collection (ttcf), and WOFF1 container (with
 // pure-Dunder RFC 1950/1951 zlib Inflate) plus WOFF2 signature detection.
 import binary as bin
-import zlib
+import std.compress
 
 pub enum ContainerKind { Unknown = 0, TrueType = 1, OpenTypeCff = 2, AppleTrueType = 3, Woff1 = 4, Woff2 = 5 }
 
@@ -305,7 +305,7 @@ fn parse_woff1(woff: &[]u8) -> TableDirectory {
             }
         } else {
             start := comp_offsets[i]
-            match zlib.decompress(&woff[start..start + comp_lengths[i]], orig_lengths[i]) {
+            match compress.zlib_decompress(&woff[start..start + comp_lengths[i]], i64(orig_lengths[i])) {
                 .Err(error) => return TableDirectory::fail("WOFF1 zlib inflate failed: " + error),
                 .Ok(data) => {
                     if data.len != orig_lengths[i] {
@@ -361,7 +361,7 @@ pub fn zlib_decompress(src: &[]u8, offset: i32, length: i32, _expected_len: i32)
     if offset < 0 || length < 6 || offset > src.len || length > src.len - offset {
         return InflateResult { ok: false, error: "zlib stream too short", data: [] }
     }
-    match zlib.decompress(&src[offset..offset + length], 2147483647) {
+    match compress.zlib_decompress(&src[offset..offset + length], 2147483647) {
         .Ok(data) => InflateResult { ok: true, error: "", data: data },
         .Err(error) => InflateResult { ok: false, error: error, data: [] },
     }

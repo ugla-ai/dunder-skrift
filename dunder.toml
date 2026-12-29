@@ -2,6 +2,3 @@ name = "dunder-skrift"
 version = "0.1.0"
 root = "src/main.ddr"
 test_root = "tests/suite.ddr"
-
-[dependencies]
-zlib = { git = "https://github.com/Mik-pe/dunder.git", tag = "v2.7.4", subdir = "packages/zlib" }
